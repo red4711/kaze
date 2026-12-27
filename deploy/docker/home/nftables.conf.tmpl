@@ -1,0 +1,103 @@
+#!/usr/sbin/nft -f
+# Layer-2 nftables SSRF & port egress policy for kaze Home node (Profile A)
+# Copy to nftables.conf and replace UPSTREAM_DNS_IP, VPS_PUBLIC_IP, and WG_UDP_PORT.
+
+# Idempotently replace only the kaze_filter table (preserves any rules installed by wireguard)
+add table inet kaze_filter
+delete table inet kaze_filter
+
+define UPSTREAM_DNS_IP = 1.1.1.1        # REPLACE with your upstream DNS server IP
+define WG_IFACE = "wg0"
+define WG_PEER_TUN_IP = 10.200.0.1
+define VPS_PUBLIC_IP = 192.0.2.10       # REPLACE with your VPS public IPv4
+define WG_UDP_PORT = 51890              # Dedicated WireGuard UDP port
+
+table inet kaze_filter {
+  set denied_ipv4 {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8,
+      10.0.0.0/8,
+      100.64.0.0/10,
+      127.0.0.0/8,
+      169.254.0.0/16,
+      172.16.0.0/12,
+      192.0.0.0/24,
+      192.0.2.0/24,
+      192.168.0.0/16,
+      198.18.0.0/15,
+      198.51.100.0/24,
+      203.0.113.0/24,
+      224.0.0.0/4,
+      240.0.0.0/4
+    }
+  }
+
+  set denied_ipv6 {
+    type ipv6_addr
+    flags interval
+    elements = {
+      ::/128,
+      ::1/128,
+      64:ff9b::/96,
+      64:ff9b:1::/48,
+      100::/64,
+      2001::/32,
+      2001:20::/28,
+      2001:db8::/32,
+      2002::/16,
+      fc00::/7,
+      fe80::/10,
+      ff00::/8
+    }
+  }
+
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+
+    # Loopback only for local GOST <-> kaze-agent plugin traffic
+    iifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport 8081 accept
+
+    # Accept proxied TLS traffic ONLY from the VPS WireGuard peer on :8443
+    iifname $WG_IFACE ip saddr $WG_PEER_TUN_IP tcp dport 8443 ct state new accept
+    iifname $WG_IFACE ip saddr $WG_PEER_TUN_IP icmp type echo-request accept
+
+    counter log prefix "kaze-in-drop: " drop
+  }
+
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+
+  chain output {
+    type filter hook output priority 0; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+
+    # Loopback ONLY to kaze-agent plugin port 127.0.0.1:8081
+    oifname "lo" ip daddr 127.0.0.1 tcp dport 8081 accept
+
+    # Docker embedded DNS resolver (used by kaze-agent stdlib resolver for control-plane & healthchecks)
+    ip daddr 127.0.0.11 udp dport 53 accept
+    ip daddr 127.0.0.11 tcp dport 53 accept
+
+    # DNS strictly to configured upstream resolver (used by GOST post-DNS resolver plugin)
+    ip daddr $UPSTREAM_DNS_IP udp dport 53 accept
+    ip daddr $UPSTREAM_DNS_IP tcp dport 53 accept
+
+    # Dedicated outbound WireGuard tunnel to VPS relay
+    ip daddr $VPS_PUBLIC_IP udp dport $WG_UDP_PORT accept
+
+    # Hard kernel-level SSRF / DNS-rebinding block (drops even if DNS rebinds after resolve)
+    ip daddr @denied_ipv4 counter log prefix "kaze-ssrf-v4-drop: " drop
+    ip6 daddr @denied_ipv6 counter log prefix "kaze-ssrf-v6-drop: " drop
+
+    # Public outbound web ports ONLY (443 default; port 80 gated by kaze-agent per-lease p80 policy)
+    tcp dport { 443, 80 } ct state new accept
+
+    counter log prefix "kaze-out-drop: " drop
+  }
+}

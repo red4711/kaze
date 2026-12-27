@@ -1,0 +1,15 @@
+# Dedicated outbound-only WireGuard client config on Home node (Profile A)
+# Copy to wg0.conf (chmod 600 wg0.conf) and replace keys and VPS endpoint.
+
+[Interface]
+Address = 10.200.0.2/30
+PrivateKey = REPLACE_WITH_HOME_WG_PRIVATE_KEY
+# Keep default route on local home WAN; route ONLY the VPS tunnel endpoint via wg0
+Table = off
+
+[Peer]
+PublicKey = REPLACE_WITH_VPS_WG_PUBLIC_KEY
+PresharedKey = REPLACE_WITH_WG_PRESHARED_KEY
+AllowedIPs = 10.200.0.1/32
+Endpoint = 192.0.2.10:51890
+PersistentKeepalive = 25

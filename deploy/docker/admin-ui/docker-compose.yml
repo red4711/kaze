@@ -1,0 +1,43 @@
+# Standalone Docker Compose for kaze Admin UI
+# Supports all 4 KAZE_ADMIN_AUTH_MODE values:
+#   local-bearer (default, loopback-only), tailscale-header, forward-auth-header, cloudflare-access
+
+services:
+  kaze-admin-ui:
+    build:
+      context: ../../..
+      dockerfile: deploy/docker/admin-ui/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${KAZE_ADMIN_PORT:-9155}:9155"
+    environment:
+      KAZE_ADMIN_AUTH_MODE: "${KAZE_ADMIN_AUTH_MODE:-local-bearer}"
+      # Bind 0.0.0.0 inside the container so Docker's host 127.0.0.1 publish can reach it;
+      # KAZE_ADMIN_ALLOW_CONTAINER_BIND=1 restricts peers to loopback/Docker bridge CIDRs only.
+      KAZE_ADMIN_LISTEN: "${KAZE_ADMIN_LISTEN:-0.0.0.0:9155}"
+      KAZE_ADMIN_ALLOW_CONTAINER_BIND: "${KAZE_ADMIN_ALLOW_CONTAINER_BIND:-1}"
+      KAZE_CONTROL_PLANE_URL: "${KAZE_CONTROL_PLANE_URL:?Set KAZE_CONTROL_PLANE_URL in .env}"
+      KAZE_PROXY_HOST: "${KAZE_PROXY_HOST:-kaze.example.invalid}"
+      KAZE_PROXY_PORT: "${KAZE_PROXY_PORT:-8443}"
+      KAZE_ADMIN_SECRET_FILE: "/run/secrets/kaze_admin_secret"
+      KAZE_ADMIN_UI_PASSWORD_FILE: "${KAZE_ADMIN_UI_PASSWORD_FILE:-/run/secrets/kaze_admin_ui_password}"
+      KAZE_ADMIN_OWNER_LOGIN: "${KAZE_ADMIN_OWNER_LOGIN:-}"
+      KAZE_ADMIN_AUTH_HEADER: "${KAZE_ADMIN_AUTH_HEADER:-}"
+      KAZE_ADMIN_ALLOWED_USERS: "${KAZE_ADMIN_ALLOWED_USERS:-}"
+      KAZE_ADMIN_TRUSTED_PROXY_CIDRS: "${KAZE_ADMIN_TRUSTED_PROXY_CIDRS:-}"
+      KAZE_CF_ACCESS_TEAM_DOMAIN: "${KAZE_CF_ACCESS_TEAM_DOMAIN:-}"
+      KAZE_CF_ACCESS_AUD: "${KAZE_CF_ACCESS_AUD:-}"
+    secrets:
+      - kaze_admin_secret
+      - kaze_admin_ui_password
+
+secrets:
+  kaze_admin_secret:
+    file: ${KAZE_ADMIN_SECRET_HOST_FILE:-./admin.secret}
+  kaze_admin_ui_password:
+    file: ${KAZE_ADMIN_UI_PASSWORD_HOST_FILE:-./admin-ui.password}

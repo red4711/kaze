@@ -1,0 +1,77 @@
+# GOST v3.3.0 configuration template for kaze Tailscale Funnel (Profile B — Zero VPS)
+# Tailscale Funnel terminates outer TLS on :443 (--tls-terminated-tcp=443) and forwards
+# plain TCP strictly to 127.0.0.1:8443 where GOST serves HTTP CONNECT + auth/SSRF plugins.
+
+log:
+  level: info
+  format: json
+
+services:
+  - name: kaze-funnel-proxy
+    # Bind strictly to loopback — only Tailscale Funnel connects locally
+    addr: "127.0.0.1:8443"
+    handler:
+      type: http
+      auther: kaze-auther
+      observer: kaze-observer
+      metadata:
+        enableUDP: false
+        readTimeout: 120s
+        idleTimeout: 120s
+        enableStats: true
+        observer.period: 10s
+        observer.resetTraffic: true
+        proxyAgent: "kaze/1"
+        probeResist: "code:404"
+    listener:
+      type: tcp
+    bypass: kaze-bypass
+    resolver: kaze-resolver
+    climiter: kaze-conn-limit
+    rlimiter: kaze-rate-limit
+    limiter: kaze-bw-limit
+
+authers:
+  - name: kaze-auther
+    plugin:
+      type: http
+      addr: "http://127.0.0.1:8081/gost/auth"
+      timeout: 3s
+
+bypasses:
+  - name: kaze-bypass
+    whitelist: false
+    plugin:
+      type: http
+      addr: "http://127.0.0.1:8081/gost/bypass"
+      timeout: 3s
+
+resolvers:
+  - name: kaze-resolver
+    plugin:
+      type: http
+      addr: "http://127.0.0.1:8081/gost/resolver"
+      timeout: 5s
+
+observers:
+  - name: kaze-observer
+    plugin:
+      type: http
+      addr: "http://127.0.0.1:8081/gost/observer"
+      timeout: 3s
+
+climiters:
+  - name: kaze-conn-limit
+    limits:
+      - "$ 64"
+
+rlimiters:
+  - name: kaze-rate-limit
+    limits:
+      - "$ 20 10"
+
+limiters:
+  - name: kaze-bw-limit
+    limits:
+      - "$ 6MB 6MB"
+      - "$$ 1.5MB 1.5MB"

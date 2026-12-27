@@ -1,0 +1,20 @@
+# Secrets & local runtime state (never commit)
+*.env
+.env.*
+!.env.example
+.dev.vars
+*.secret
+*.pem
+*.key
+*.p12
+*.db
+secrets/
+wrangler.local.toml
+.kaze-bootstrap/
+
+# Build & tool artifacts
+node_modules/
+dist/
+.wrangler/
+__pycache__/
+*.pyc

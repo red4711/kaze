@@ -1,0 +1,32 @@
+# Generic user systemd unit template for kaze Admin UI
+# Install to ~/.config/systemd/user/kaze-admin.service
+# Supports KAZE_ADMIN_AUTH_MODE: local-bearer (default), tailscale-header, forward-auth-header, cloudflare-access
+
+[Unit]
+Description=kaze Admin UI (thin proxy to Worker /internal/admin/*)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/kaze/admin-ui
+Environment=KAZE_ADMIN_AUTH_MODE=local-bearer
+Environment=KAZE_ADMIN_LISTEN=127.0.0.1:9155
+Environment=KAZE_CONTROL_PLANE_URL=https://kaze-api.example.invalid
+Environment=KAZE_PROXY_HOST=kaze.example.invalid
+Environment=KAZE_PROXY_PORT=8443
+Environment=KAZE_ADMIN_SECRET_FILE=%h/.config/kaze/admin.secret
+Environment=KAZE_ADMIN_UI_PASSWORD_FILE=%h/.config/kaze/admin-ui.password
+# For tailscale-header mode instead of local-bearer:
+# Environment=KAZE_ADMIN_AUTH_MODE=tailscale-header
+# Environment=KAZE_ADMIN_OWNER_LOGIN=admin@example.com
+ExecStart=/usr/bin/env node src/server.ts
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadOnlyPaths=/
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,27 @@
+# HAProxy blind L4 TLS passthrough relay for kaze (Profile A VPS)
+# Copy to haproxy.cfg — reads KAZE_PROXY_HOST from environment for SNI gating.
+
+global
+    log stdout format raw local0 notice
+    maxconn 256
+
+defaults
+    mode tcp
+    log global
+    option tcplog
+    option dontlognull
+    timeout connect 10s
+    timeout client  120s
+    timeout server  120s
+    timeout tunnel  30m
+
+frontend kaze_tls_in
+    bind 0.0.0.0:8443
+    tcp-request inspect-delay 5s
+    tcp-request content accept if { req_ssl_hello_type 1 } { req_ssl_sni -i "${KAZE_PROXY_HOST}" }
+    tcp-request content reject
+    default_backend kaze_wg_origin
+
+backend kaze_wg_origin
+    # Forward raw encrypted TLS bytes over dedicated WireGuard tunnel
+    server kaze_home 10.200.0.2:8443 check inter 5s fall 2 rise 1

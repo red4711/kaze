@@ -1,0 +1,30 @@
+[Unit]
+Description=kaze-agent (GOST v3 loopback auth/SSRF/bypass sidecar and sync agent)
+After=network-online.target
+Wants=network-online.target
+Before=gost.service
+
+[Service]
+Type=simple
+User=kaze
+Group=kaze
+EnvironmentFile=/etc/kaze/agent.env
+ExecStart=/usr/local/bin/kaze-agent
+Restart=always
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/kaze
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+name = "kaze-control-plane"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+PROXY_HOST = "kaze.example.invalid"
+PROXY_PORT = "8443"
+CONTROL_PLANE_URL = "https://kaze-api.example.invalid"
+
+# D1 binding (generated into gitignored wrangler.local.toml by scripts/bootstrap.sh)
+[[d1_databases]]
+binding = "DB"
+database_name = "kaze-control-plane"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"

@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  control-plane:
+    name: Control Plane (Worker + D1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: control-plane/package-lock.json
+      - working-directory: control-plane
+        run: npm ci --ignore-scripts
+      - working-directory: control-plane
+        run: npm run typecheck
+      - working-directory: control-plane
+        run: npm test
+      - working-directory: control-plane
+        run: npm run build:check
+
+  agent:
+    name: Agent (Go Sidecar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: agent/go.mod
+      - working-directory: agent
+        run: go vet ./...
+      - working-directory: agent
+        run: go test -race -v ./...
+      - working-directory: agent
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /tmp/kaze-agent-amd64 ./cmd/kaze-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o /tmp/kaze-agent-arm64 ./cmd/kaze-agent
+
+  cli:
+    name: CLI (kaze)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: cli/package-lock.json
+      - working-directory: cli
+        run: npm ci --ignore-scripts
+      - working-directory: cli
+        run: npm run typecheck
+      - working-directory: cli
+        run: npm run build
+      - working-directory: cli
+        run: npm test
+
+  admin-ui:
+    name: Admin UI (4 Auth Modes)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: admin-ui/package-lock.json
+      - working-directory: admin-ui
+        run: npm ci --ignore-scripts
+      - working-directory: admin-ui
+        run: npm run typecheck
+      - working-directory: admin-ui
+        run: npm test
+
+  cross-runtime-interop:
+    name: Cross-Runtime Interop (TS Worker <-> Go Agent)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: 'npm'
+          cache-dependency-path: control-plane/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: agent/go.mod
+      - working-directory: control-plane
+        run: npm ci --ignore-scripts
+      - working-directory: control-plane
+        env:
+          REQUIRE_INTEROP: '1'
+        run: node --test tests/cross-interop.test.ts
+
+  deploy-and-script-lint:
+    name: Deploy & Script Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Lint shell scripts and run bootstrap dry-run
+        run: |
+          set -euo pipefail
+          bash -n scripts/bootstrap.sh deploy/systemd/home/*.sh
+          ./scripts/bootstrap.sh --dry-run --api-domain kaze-api.example.invalid --proxy-host kaze.example.invalid
+      - name: Validate Docker Compose configs and Dockerfiles
+        run: |
+          set -euo pipefail
+          docker compose --env-file deploy/docker/home/.env.example -f deploy/docker/home/docker-compose.yml config -q
+          docker compose --env-file deploy/docker/vps/.env.example -f deploy/docker/vps/docker-compose.yml config -q
+          docker compose --env-file deploy/docker/admin-ui/.env.example -f deploy/docker/admin-ui/docker-compose.yml config -q
+          docker buildx build --check agent/
+          docker buildx build --check -f deploy/docker/admin-ui/Dockerfile .
+
+  hygiene-gate:
+    name: Hygiene Gate (Secrets & Private Data)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-hygiene.py

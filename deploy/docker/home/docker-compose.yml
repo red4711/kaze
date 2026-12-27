@@ -1,0 +1,98 @@
+# Profile A (Home Node) — Docker Compose stack for kaze
+# Architecture:
+#   wireguard      -> outbound-only WireGuard tunnel to VPS relay (zero inbound home router ports)
+#   netfilter-init -> one-shot NET_ADMIN init container applying Layer-2 nftables SSRF/port egress rules
+#                     inside the shared container network namespace (does not touch host firewall)
+#   gost           -> GOST v3.3.0 TLS-to-proxy bound strictly on the WireGuard tunnel IP
+#   kaze-agent     -> loopback-only Go sidecar (127.0.0.1:8081) sharing PID namespace with gost so
+#                     global kill-switch severs active tunnels via "kill -TERM 1" (zero docker.sock)
+
+services:
+  wireguard:
+    image: lscr.io/linuxserver/wireguard:1.0.20210914-r4-ls67
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=1
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "UTC"
+    volumes:
+      - ./wg0.conf:/config/wg_confs/wg0.conf:ro
+      - /lib/modules:/lib/modules:ro
+
+  netfilter-init:
+    image: alpine:3.21
+    network_mode: "service:wireguard"
+    depends_on:
+      - wireguard
+    cap_add:
+      - NET_ADMIN
+    restart: "no"
+    volumes:
+      - ./nftables.conf:/etc/nftables.conf:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        apk add --no-cache -q nftables >/dev/null
+        nft -f /etc/nftables.conf
+        echo "kaze netfilter-init: Layer-2 nftables SSRF rules applied inside container netns"
+
+  gost:
+    image: gogost/gost:3.3.0
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    depends_on:
+      netfilter-init:
+        condition: service_completed_successfully
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["-C", "/etc/gost/gost.yml"]
+    volumes:
+      - ./gost.yml:/etc/gost/gost.yml:ro
+      - ${KAZE_TLS_DIR:-./tls}:/etc/kaze/tls:ro
+
+  kaze-agent:
+    image: ${KAZE_AGENT_IMAGE:-ghcr.io/red4711/kaze-agent:latest}
+    restart: unless-stopped
+    network_mode: "service:wireguard"
+    pid: "service:gost"
+    depends_on:
+      gost:
+        condition: service_started
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      KAZE_LISTEN_ADDR: "127.0.0.1:8081"
+      KAZE_CONTROL_PLANE_URL: "${KAZE_CONTROL_PLANE_URL:?Set KAZE_CONTROL_PLANE_URL in .env}"
+      KAZE_NODE_SYNC_SECRET_FILE: "/run/secrets/kaze_node_sync_secret"
+      KAZE_ED25519_PUBKEY_B64: "${KAZE_ED25519_PUBKEY_B64:?Set KAZE_ED25519_PUBKEY_B64 in .env}"
+      KAZE_SYNC_INTERVAL_SEC: "${KAZE_SYNC_INTERVAL_SEC:-10}"
+      KAZE_MAX_STALE_SEC: "${KAZE_MAX_STALE_SEC:-300}"
+      KAZE_UPSTREAM_DNS: "${KAZE_UPSTREAM_DNS:-1.1.1.1:53}"
+      # Native Go signal handling sends SIGTERM directly to PID 1 (gost) without /bin/sh or docker.sock.
+      # Docker restarts gost cleanly while kaze-agent blocks all new auth until kill_switch=false.
+      # Note: after recovering from a kill-switch (or recreating wireguard), run
+      # `docker compose restart kaze-agent` so kaze-agent re-attaches to gost's fresh PID namespace.
+      KAZE_KILL_SWITCH_CMD: "kill -TERM 1"
+      KAZE_HC_LIVENESS_URL: "${KAZE_HC_LIVENESS_URL:-}"
+      KAZE_HC_DRIFT_URL: "${KAZE_HC_DRIFT_URL:-}"
+    secrets:
+      - kaze_node_sync_secret
+
+secrets:
+  kaze_node_sync_secret:
+    file: ${KAZE_NODE_SYNC_SECRET_HOST_FILE:-./node-sync.secret}

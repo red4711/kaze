@@ -1,0 +1,12 @@
+# Dedicated point-to-point WireGuard server config on VPS relay (Profile A)
+# Copy to wg-kaze.conf (chmod 600 wg-kaze.conf) and substitute keys.
+
+[Interface]
+Address = 10.200.0.1/30
+ListenPort = 51890
+PrivateKey = REPLACE_WITH_VPS_WG_PRIVATE_KEY
+
+[Peer]
+PublicKey = REPLACE_WITH_HOME_WG_PUBLIC_KEY
+PresharedKey = REPLACE_WITH_WG_PRESHARED_KEY
+AllowedIPs = 10.200.0.2/32
