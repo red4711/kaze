@@ -132,6 +132,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             dist-release/* \
             --title "kaze ${GITHUB_REF_NAME}" \
             --generate-notes
