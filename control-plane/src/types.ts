@@ -3,6 +3,7 @@ export interface Env {
   // Public config vars (synthetic defaults in wrangler.toml, real values in deploy env)
   PROXY_HOST: string;
   PROXY_PORT: string;
+  PROXY_HTTP_PORT?: string;
   CONTROL_PLANE_URL?: string;
   // Secrets (Cloudflare Worker Secrets only — never committed)
   ED25519_PRIVATE_KEY_B64: string;

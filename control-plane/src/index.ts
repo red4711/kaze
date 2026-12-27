@@ -12,7 +12,7 @@ import {
 } from './db.ts';
 import { handleMcpRequest } from './mcp.ts';
 import { buildLlmsTxt, buildOpenApiDocument } from './ops/catalog.ts';
-import { executeOperation } from './ops/handlers.ts';
+import { executeOperation, getProxyEndpoint } from './ops/handlers.ts';
 import {
   AppError,
   type Actor,
@@ -311,8 +311,7 @@ export function createWorkerHandler(opts?: WorkerRuntimeOptions) {
       return notFoundResponse();
     }
 
-    const proxyHost = (env.PROXY_HOST || 'kaze.example.invalid').trim();
-    const proxyPort = Number.parseInt(env.PROXY_PORT || '8443', 10) || 8443;
+    const { host: proxyHost, port: proxyPort, httpPort: proxyHttpPort } = getProxyEndpoint(env);
     const controlPlaneUrl = (env.CONTROL_PLANE_URL || url.origin).replace(/\/+$/, '');
 
     try {
@@ -328,7 +327,9 @@ export function createWorkerHandler(opts?: WorkerRuntimeOptions) {
         } catch {
           return notFoundResponse();
         }
-        return jsonResponse(buildOpenApiDocument(controlPlaneUrl, proxyHost, proxyPort));
+        return jsonResponse(
+          buildOpenApiDocument(controlPlaneUrl, proxyHost, proxyPort, proxyHttpPort),
+        );
       }
 
       if (method === 'GET' && path === '/llms.txt') {
@@ -337,7 +338,7 @@ export function createWorkerHandler(opts?: WorkerRuntimeOptions) {
         } catch {
           return notFoundResponse();
         }
-        return new Response(buildLlmsTxt(controlPlaneUrl, proxyHost, proxyPort), {
+        return new Response(buildLlmsTxt(controlPlaneUrl, proxyHost, proxyPort, proxyHttpPort), {
           status: 200,
           headers: {
             'Content-Type': 'text/plain; charset=utf-8',
@@ -436,6 +437,25 @@ export function createWorkerHandler(opts?: WorkerRuntimeOptions) {
           return jsonResponse(res);
         }
 
+        const adminLeaseActivityMatch = /^\/internal\/admin\/leases\/([^/]+)\/activity$/.exec(path);
+        if (method === 'GET' && adminLeaseActivityMatch) {
+          const input: Record<string, unknown> = { lease_id: adminLeaseActivityMatch[1]! };
+          const limitRaw = url.searchParams.get('limit');
+          if (limitRaw !== null) {
+            const parsed = Number.parseInt(limitRaw, 10);
+            if (!Number.isFinite(parsed)) {
+              throw new AppError('VALIDATION', 'invalid_limit', 'limit must be an integer', 400);
+            }
+            input['limit'] = parsed;
+          }
+          const verdict = url.searchParams.get('verdict');
+          if (verdict !== null && verdict.trim() !== '') {
+            input['verdict'] = verdict.trim();
+          }
+          const res = await executeOperation('lease.activity', admin, input, env, nowSec);
+          return jsonResponse(res);
+        }
+
         const adminLeaseMatch = /^\/internal\/admin\/leases\/([^/]+)$/.exec(path);
         if (method === 'DELETE' && adminLeaseMatch) {
           const leaseId = adminLeaseMatch[1]!;
@@ -522,6 +542,26 @@ export function createWorkerHandler(opts?: WorkerRuntimeOptions) {
         const caller = await authenticateCallerBearer(req, env, nowSec);
         const includeExpired = url.searchParams.get('include_expired') === 'true';
         const res = await executeOperation('lease.list', caller, { include_expired: includeExpired }, env, nowSec);
+        return jsonResponse(res);
+      }
+
+      const leaseActivityMatch = /^\/api\/v1\/leases\/([^/]+)\/activity$/.exec(path);
+      if (method === 'GET' && leaseActivityMatch) {
+        const caller = await authenticateCallerBearer(req, env, nowSec);
+        const input: Record<string, unknown> = { lease_id: leaseActivityMatch[1]! };
+        const limitRaw = url.searchParams.get('limit');
+        if (limitRaw !== null) {
+          const parsed = Number.parseInt(limitRaw, 10);
+          if (!Number.isFinite(parsed)) {
+            throw new AppError('VALIDATION', 'invalid_limit', 'limit must be an integer', 400);
+          }
+          input['limit'] = parsed;
+        }
+        const verdict = url.searchParams.get('verdict');
+        if (verdict !== null && verdict.trim() !== '') {
+          input['verdict'] = verdict.trim();
+        }
+        const res = await executeOperation('lease.activity', caller, input, env, nowSec);
         return jsonResponse(res);
       }
 

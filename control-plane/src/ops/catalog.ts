@@ -54,9 +54,9 @@ const DOMAIN_PATTERN = '^(\\*\\.)?[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\
 export const OPERATION_CATALOG: readonly OperationDescriptor[] = [
   {
     id: 'lease.mint',
-    summary: 'Mint a short-lived HTTPS proxy lease',
+    summary: 'Mint a short-lived proxy lease',
     description:
-      'Issues a short-lived HTTPS proxy credential bounded by the caller policy (TTL, active lease ceiling, hourly rate, port 80 policy, and optional domain allowlist). Supports dry_run.',
+      'Issues a short-lived proxy credential bounded by the caller policy (TTL, active lease ceiling, hourly rate, port 80 policy, and optional domain allowlist). Returns both TLS-to-proxy (`proxy_url`, `https://`, preferred) and plain HTTP CONNECT (`proxy_url_http` / `proxy_http`, `http://`, when enabled for clients that cannot speak TLS-to-proxy). Supports dry_run.',
     auth: 'caller',
     mutating: true,
     destructive: false,
@@ -69,7 +69,7 @@ export const OPERATION_CATALOG: readonly OperationDescriptor[] = [
     mcp: {
       name: 'mint_proxy_lease',
       description:
-        'Mint a short-lived HTTPS proxy credential (`https://user:pass@host:port`). Always revoke the lease immediately after use.',
+        'Mint a short-lived proxy credential returning `proxy_url` (`https://`, preferred TLS-to-proxy) and `proxy_url_http` / `proxy_http` (`http://`, plain HTTP CONNECT for clients/solvers that cannot speak TLS-to-proxy). Always revoke the lease immediately after use.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -184,6 +184,59 @@ export const OPERATION_CATALOG: readonly OperationDescriptor[] = [
         include_expired: {
           type: 'boolean',
           description: 'Include expired and revoked leases in the response.',
+        },
+      },
+    },
+  },
+  {
+    id: 'lease.activity',
+    summary: 'Get sanitized traffic and deny activity for a lease',
+    description:
+      'Returns sanitized per-connection allow/deny events and 10s incremental byte deltas for a lease (never secrets). Callers may inspect only their own leases (returns 404 for unknown leases or leases owned by another caller).',
+    auth: 'caller_or_admin',
+    mutating: false,
+    destructive: false,
+    supportsDryRun: false,
+    http: {
+      method: 'GET',
+      path: '/api/v1/leases/:leaseId/activity',
+      openApiPath: '/api/v1/leases/{leaseId}/activity',
+    },
+    mcp: {
+      name: 'get_lease_activity',
+      description:
+        'Inspect sanitized connection attempts, policy denials (port/SSRF/domain/auth), and 10s incremental byte counters for one of your leases. Returns 404 for leases you do not own.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['lease_id'],
+      properties: {
+        lease_id: {
+          type: 'string',
+          minLength: 4,
+          maxLength: 64,
+          pattern: '^[A-Za-z0-9_-]+$',
+          description: 'Lease identifier returned by mint_proxy_lease (without the l_ username prefix).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum number of recent activity events to return (default 50, max 200).',
+        },
+        verdict: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 64,
+          pattern: '^[a-z0-9_]+$',
+          description: 'Optional filter by verdict ("allow" | "deny") or event name (e.g. "allow_connect", "deny_ssrf", "deny_port", "observer_stats").',
         },
       },
     },
@@ -503,7 +556,12 @@ export function validateOperationInput(op: OperationDescriptor, input: unknown):
   return obj;
 }
 
-export function buildOpenApiDocument(controlPlaneUrl: string, proxyHost: string, proxyPort: number): Record<string, unknown> {
+export function buildOpenApiDocument(
+  controlPlaneUrl: string,
+  proxyHost: string,
+  proxyPort: number,
+  proxyHttpPort: number | null = null,
+): Record<string, unknown> {
   const paths: Record<string, Record<string, unknown>> = {};
 
   // Caller-only OpenAPI specification: strictly omit all admin operations and admin auth schemes.
@@ -551,6 +609,7 @@ export function buildOpenApiDocument(controlPlaneUrl: string, proxyHost: string,
         '400': { description: 'Validation error' },
         '401': { description: 'Unauthorized' },
         '403': { description: 'Forbidden' },
+        ...(pathParamNames.size > 0 ? { '404': { description: 'Not found' } } : {}),
       },
     };
 
@@ -568,12 +627,17 @@ export function buildOpenApiDocument(controlPlaneUrl: string, proxyHost: string,
     paths[pathKey]![methodKey] = operationObj;
   }
 
+  const endpointSummary =
+    proxyHttpPort !== null
+      ? `TLS-to-proxy ${proxyHost}:${proxyPort} (preferred) and plain HTTP CONNECT ${proxyHost}:${proxyHttpPort}`
+      : `${proxyHost}:${proxyPort}`;
+
   return {
     openapi: '3.1.0',
     info: {
       title: 'kaze Control Plane API',
-      version: '1.0.0',
-      description: `On-demand short-lived HTTPS egress proxy control plane (${proxyHost}:${proxyPort}).`,
+      version: '1.1.0',
+      description: `On-demand short-lived egress proxy control plane (${endpointSummary}).`,
       license: { name: 'LicenseRef-MIT-NC' },
     },
     servers: [{ url: controlPlaneUrl }],
@@ -590,34 +654,55 @@ export function buildOpenApiDocument(controlPlaneUrl: string, proxyHost: string,
   };
 }
 
-export function buildLlmsTxt(controlPlaneUrl: string, proxyHost: string, proxyPort: number): string {
-  return `# kaze — On-Demand HTTPS Egress Proxy (Authorized Caller Guide)
+export function buildLlmsTxt(
+  controlPlaneUrl: string,
+  proxyHost: string,
+  proxyPort: number,
+  proxyHttpPort: number | null = null,
+): string {
+  const httpSection =
+    proxyHttpPort !== null
+      ? `
+## Proxy Endpoints (One Lease Works on Both)
+- **Preferred — TLS-to-proxy HTTPS (\`proxy_url\` / \`proxy\`):** \`https://l_<id>:<sig>@${proxyHost}:${proxyPort}\`
+  - Encrypts outer \`Proxy-Authorization\` and \`CONNECT\` headers with TLS. Use for all browsers and clients that support HTTPS proxies.
+- **Compatibility — Plain HTTP CONNECT (\`proxy_url_http\` / \`proxy_http\`):** \`http://l_<id>:<sig>@${proxyHost}:${proxyHttpPort}\`
+  - Use ONLY for clients or solvers that speak plain HTTP \`CONNECT\` without outer TLS.
+  - Enforces identical lease auth, TTL, revocation, kill-switch, port-443, and SSRF protections. Outer \`Proxy-Authorization\` travels in cleartext on the wire; rely on short TTLs and immediate revocation.
+  - Structured object returned in \`proxy_http\`: \`{ host, port, scheme: "http", username, password }\`.
+`
+      : '';
 
-> Mint short-lived TLS-to-proxy HTTPS credentials for \`${proxyHost}:${proxyPort}\` on demand.
+  return `# kaze — On-Demand Egress Proxy (Authorized Caller Guide)
+
+> Mint short-lived proxy credentials for \`${proxyHost}:${proxyPort}\`${proxyHttpPort !== null ? ` (TLS-to-proxy) and \`${proxyHost}:${proxyHttpPort}\` (plain HTTP CONNECT)` : ''} on demand.
 
 ## Authentication
 - Caller endpoints and Remote MCP require an \`Authorization: Bearer <token>\` header.
-- Caller tokens can ONLY mint, list, and revoke their own leases and inspect proxy status.
-- Treat every minted \`proxy_url\` as a secret. Never log or print it to shared transcripts.
+- Caller tokens can ONLY mint, list, inspect activity for, and revoke their own leases and inspect proxy status.
+- Treat every minted \`proxy_url\`, \`proxy_url_http\`, and \`password\` field as a secret. Never log or print them to shared transcripts.
 - Always revoke your lease immediately when done instead of waiting for TTL expiry.
-
+${httpSection}
 ## Remote MCP (Streamable HTTP)
 - Endpoint: \`POST ${controlPlaneUrl}/mcp\` (JSON-RPC 2.0, \`Content-Type: application/json\`)
 - Tools:
   - \`mint_proxy_lease\` (\`ttl_seconds\`, \`reason\`, \`allow_http_80\`, \`allowed_domains\`, \`dry_run\`)
   - \`revoke_proxy_lease\` (\`lease_id\`, \`dry_run\`)
   - \`list_my_leases\` (\`include_expired\`)
+  - \`get_lease_activity\` (\`lease_id\`, \`limit\`, \`verdict\`)
   - \`get_proxy_status\`
 
 ## REST API
 - OpenAPI 3.1: \`GET ${controlPlaneUrl}/openapi.json\`
 - Mint lease: \`POST ${controlPlaneUrl}/api/v1/leases\` (\`Content-Type: application/json\`)
 - List leases: \`GET ${controlPlaneUrl}/api/v1/leases\`
+- Lease activity: \`GET ${controlPlaneUrl}/api/v1/leases/{leaseId}/activity\` (\`?limit=50&verdict=allow|deny\`)
 - Revoke lease: \`DELETE ${controlPlaneUrl}/api/v1/leases/{leaseId}\`
 - Status: \`GET ${controlPlaneUrl}/api/v1/status\`
 
 ## Usage Notes
 - Destination ports and domain allowlists follow your caller policy (TCP/443 by default).
 - Revokes new proxy connections within <=10s; existing open tunnels drain at idle timeout (120s).
+- \`/api/v1/leases/{leaseId}/activity\` returns sanitized per-connection allow/deny decisions and 10s incremental byte deltas (no secrets; no \`source_ip\`).
 `;
 }

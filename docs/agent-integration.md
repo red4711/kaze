@@ -8,7 +8,7 @@
 
 Endpoint: `POST https://kaze-api.example.invalid/mcp`  
 Auth: `Authorization: Bearer <KAZE_API_TOKEN>`  
-Exposed tools (caller-scoped only): `mint_proxy_lease`, `revoke_proxy_lease`, `list_my_leases`, `get_proxy_status`.
+Exposed tools (caller-scoped only): `mint_proxy_lease`, `revoke_proxy_lease`, `list_my_leases`, `get_lease_activity`, `get_proxy_status`.
 
 ### Claude Code / Generic MCP JSON
 
@@ -112,6 +112,20 @@ const browser = await chromium.launch({
 ---
 
 ## 3. CLI & HTTP Clients
+
+### Choosing Between `proxy_url` (`https://`) and Optional `proxy_url_http` (`http://`)
+
+- **Prefer `proxy_url` / `proxy` (`https://...:8443`, TLS-to-proxy):** Encrypts `Proxy-Authorization` and `CONNECT` headers in transit. Use for cloud browsers (Steel.dev, Playwright), cURL, Python `httpx`, and Node `undici`.
+- **Optional `proxy_url_http` / `proxy_http` (`http://...:3128`, plain HTTP `CONNECT`):** Present only when the operator sets `PROXY_HTTP_PORT` and enables the matching `:3128` relay. Use strictly for third-party clients or captcha/browser solvers that send plain HTTP `CONNECT` even when configured with `scheme: "https"`. Both endpoints share the exact same lease credential, residential exit IP, TTL, revocation, TCP/443-only, and SSRF protections.
+
+### Inspecting Lease Activity (Self-Diagnosis)
+
+Callers can inspect sanitized connection attempts, denials (`deny_port`, `deny_ssrf`, `deny_domain`, `deny_auth`), and 10s incremental byte counters for their own leases via MCP (`get_lease_activity`) or REST (`404` for leases you do not own; zero secrets):
+
+```bash
+curl -fsS "https://kaze-api.example.invalid/api/v1/leases/${LEASE_ID}/activity?limit=50" \
+  -H "Authorization: Bearer ${KAZE_API_TOKEN}"
+```
 
 ### cURL (REST mint -> proxy -> revoke)
 

@@ -100,7 +100,7 @@ rm -f /tmp/kaze-lease.url
 
 Every capability is defined once in [`control-plane/src/ops/catalog.ts`](./control-plane/src/ops/catalog.ts):
 
-- **Remote MCP (Streamable HTTP):** `POST /mcp` exposing strictly the 4 caller-safe tools (`mint_proxy_lease`, `revoke_proxy_lease`, `list_my_leases`, `get_proxy_status`). Admin tools are never exposed to caller tokens.
+- **Remote MCP (Streamable HTTP):** `POST /mcp` exposing strictly the 5 caller-safe tools (`mint_proxy_lease`, `revoke_proxy_lease`, `list_my_leases`, `get_lease_activity`, `get_proxy_status`). Admin tools are never exposed to caller tokens.
 - **REST + OpenAPI 3.1 + `/llms.txt`:** Authenticated caller discovery (`GET /openapi.json`, `GET /llms.txt` — unauthenticated requests return uniform `404`).
 - **CLI (`kaze`):** Auto-JSON on non-TTY, `--dry-run`, deterministic exit codes (`0–5`), and strict secret hygiene (rejects raw `--token` on argv).
 - **Admin UI (`admin-ui/`):** Thin proxy to Worker `/internal/admin/*` with per-request nonce CSP (zero `'unsafe-inline'`), strict `Sec-Fetch-Site` + `Origin` CSRF checks, caller/lease CRUD, global kill-switch, and Live Traffic & Denies filtering across 4 pluggable `KAZE_ADMIN_AUTH_MODE` options:
@@ -116,7 +116,7 @@ See [`docs/agent-integration.md`](./docs/agent-integration.md) for ready-to-past
 ## Security Model Summary
 
 - **Home IP secrecy:** The residential IP never appears in DNS, proxy URLs, TLS cert SANs, HTTP headers (`Via`/`X-Forwarded-For` stripped), API responses, or healthchecks.
-- **TLS-to-proxy only:** Public proxy transport is strictly `https://user:pass@host:port` with a publicly trusted CA cert (no plaintext `http://` or `socks5://`).
+- **TLS-to-proxy default (with optional plain HTTP CONNECT compatibility):** Public proxy transport defaults strictly to TLS-to-proxy (`https://user:pass@host:8443`) with a publicly trusted CA cert. Operators who need compatibility with headless-browser or captcha-solver clients that only send plain HTTP `CONNECT` (even when configured with `scheme: "https"`) can optionally enable a dedicated `:3128` plain HTTP `CONNECT` listener (`PROXY_HTTP_PORT = "3128"`) enforcing identical lease auth, TTL, revocation, TCP/443-only, and multi-layer SSRF controls (outer `Proxy-Authorization` travels in cleartext on `:3128`, mitigated by short TTLs and immediate revocation; `socks5://` remains disabled).
 - **Asymmetric Ed25519 leases:** Private signing key lives only in Cloudflare Worker Secrets; the home node holds only the Ed25519 public key and fails closed if sync goes stale (`>300s`).
 - **Honest revocation semantics:** Single-lease revocation blocks new `CONNECT` tunnels within `<=10s` while existing open tunnels drain at `120s` idle timeout. The global kill-switch blocks all new auth immediately and, when `KAZE_KILL_SWITCH_CMD` is configured (Docker Compose `kill -TERM 1` or Profile C systemd `systemctl stop gost.service` via polkit), immediately severs 100% of active tunnels (without a hook, active tunnels drain at the `120s` idle timeout).
 - **Three-layer SSRF & port control:** Destination TCP/443 only by default (`allow_http_80: false`); post-DNS resolver + kernel `nftables` block RFC1918, CGNAT/Tailnet (`100.64.0.0/10`), loopback, link-local, cloud metadata, Teredo/ORCHIDv2/6to4, and DNS rebinding.

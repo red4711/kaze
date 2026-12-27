@@ -458,7 +458,7 @@ export class KazeApiClient {
 
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'User-Agent': 'kaze-cli/0.1.0',
+      'User-Agent': 'kaze-cli/0.2.0',
     };
     if (bodyStr !== undefined) {
       headers['Content-Type'] = 'application/json';

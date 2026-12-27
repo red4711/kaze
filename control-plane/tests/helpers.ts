@@ -114,6 +114,7 @@ export async function createTestEnv(overrides?: Partial<Env>) {
     DB: db,
     PROXY_HOST: 'kaze.example.invalid',
     PROXY_PORT: '8443',
+    PROXY_HTTP_PORT: '3128',
     CONTROL_PLANE_URL: 'https://kaze-api.example.invalid',
     ED25519_PRIVATE_KEY_B64: ed.privateKeyPkcs8B64,
     MASTER_PEPPER: 'synthetic-test-master-pepper-32-bytes-minimum!',

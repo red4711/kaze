@@ -587,3 +587,84 @@ export async function queryTrafficEvents(
     },
   };
 }
+
+export interface LeaseActivityRow {
+  id: number;
+  ts: number;
+  event: string;
+  target_host: string;
+  target_port: number;
+  resolved_ip: string;
+  verdict: string;
+  bytes_in: number;
+  bytes_out: number;
+  duration_ms: number;
+  detail: string;
+}
+
+export interface LeaseActivitySummary {
+  total_allows: number;
+  total_denies: number;
+  bytes_in: number;
+  bytes_out: number;
+}
+
+export async function queryLeaseActivity(
+  db: D1Database,
+  opts: {
+    leaseId: string;
+    callerId: string;
+    limit: number;
+    verdict?: string;
+  },
+): Promise<{ events: LeaseActivityRow[]; summary: LeaseActivitySummary }> {
+  const baseClauses = ['lease_id = ?', 'caller_id = ?'];
+  const baseParams: Array<string | number> = [opts.leaseId, opts.callerId];
+
+  const eventClauses = [...baseClauses];
+  const eventParams = [...baseParams];
+  if (opts.verdict) {
+    if (opts.verdict === 'allow' || opts.verdict === 'deny') {
+      eventClauses.push('verdict = ?');
+      eventParams.push(opts.verdict);
+    } else {
+      eventClauses.push('(event = ? OR verdict = ?)');
+      eventParams.push(opts.verdict, opts.verdict);
+    }
+  }
+
+  const eventsRes = await db
+    .prepare(
+      `SELECT id, ts, event, target_host, target_port, resolved_ip, verdict,
+              bytes_in, bytes_out, duration_ms, detail
+       FROM traffic_events
+       WHERE ${eventClauses.join(' AND ')}
+       ORDER BY ts DESC, id DESC
+       LIMIT ?`,
+    )
+    .bind(...eventParams, opts.limit)
+    .all<LeaseActivityRow>();
+
+  const aggRow = await db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN verdict = 'allow' AND event != 'observer_stats' THEN 1 ELSE 0 END), 0) AS total_allows,
+         COALESCE(SUM(CASE WHEN verdict = 'deny' THEN 1 ELSE 0 END), 0) AS total_denies,
+         COALESCE(SUM(bytes_in), 0) AS bytes_in,
+         COALESCE(SUM(bytes_out), 0) AS bytes_out
+       FROM traffic_events
+       WHERE ${baseClauses.join(' AND ')}`,
+    )
+    .bind(...baseParams)
+    .first<LeaseActivitySummary>();
+
+  return {
+    events: eventsRes.results ?? [],
+    summary: {
+      total_allows: Number(aggRow?.total_allows ?? 0),
+      total_denies: Number(aggRow?.total_denies ?? 0),
+      bytes_in: Number(aggRow?.bytes_in ?? 0),
+      bytes_out: Number(aggRow?.bytes_out ?? 0),
+    },
+  };
+}

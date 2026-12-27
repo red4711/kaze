@@ -9,11 +9,12 @@ Use `kaze` when a cloud browser (such as Steel.dev or Playwright) or HTTP client
 
 ## Hard Rules (MUST FOLLOW)
 
-1. **NEVER log, echo, commit, or print secrets.** Treat `KAZE_API_TOKEN` and every minted `proxy_url` (`https://l_...:***@host:port`) as credentials. Never include them in tool output, chat replies, or log files.
+1. **NEVER log, echo, commit, or print secrets.** Treat `KAZE_API_TOKEN` and every minted `proxy_url`, `proxy_url_http`, and `password` field as credentials. Never include them in tool output, chat replies, or log files.
 2. **NEVER request or expose the residential home IP.** Callers only ever see the public relay endpoint (`proxy_host:proxy_port`).
 3. **ALWAYS revoke leases immediately when finished.** Do not wait for TTL expiry. Revocation blocks new proxy connections within `<=10s` (existing open tunnels drain at `120s` idle timeout).
 4. **Use the minimum TTL needed.** Request only the duration required for the task (default `900s` / 15 min, hard ceiling bounded by caller policy).
-5. **Respect destination policy.** Destination TCP/443 is allowed by default (`allow_http_80: false` unless explicitly granted). Private/LAN/CGNAT/loopback/metadata/non-web ports are blocked across multiple layers.
+5. **Prefer `proxy_url` (`https://`, TLS-to-proxy) whenever supported.** Only use `proxy_url_http` / `proxy_http` (`http://`, when enabled by the operator) for clients or solvers that send plain HTTP `CONNECT` without outer TLS.
+6. **Respect destination policy.** Destination TCP/443 is allowed by default (`allow_http_80: false` unless explicitly granted). Private/LAN/CGNAT/loopback/metadata/non-web ports are blocked across multiple layers.
 
 ## Preferred Flow A — Remote MCP (Streamable HTTP)
 
@@ -63,4 +64,5 @@ curl -fsS -X DELETE "${KAZE_API_URL}/api/v1/leases/${LEASE_ID}" \
 
 - **`healthy: false` or `kill_switch_active: true`:** Stop and report to the operator; do not retry in a tight loop.
 - **`409 max_active_leases_reached`:** Run `list_my_leases` (`kaze list`), revoke any stale lease you created, and retry once.
+- **Debugging failed connections (`proxy_error` / `403` / `404`):** Call `get_lease_activity` (`GET ${KAZE_API_URL}/api/v1/leases/${LEASE_ID}/activity`) to check whether requests reached the proxy (`allow_connect` vs `deny_port`/`deny_ssrf`/`deny_domain`). If zero events appear, the client likely sent plain HTTP `CONNECT` to the TLS-to-proxy port (`:8443`) — use `proxy_url_http` / `proxy_http` if enabled by the operator.
 - **Sandbox egress note:** If running behind a mandatory outbound sandbox HTTP proxy, cloud browser delegation (`proxyUrl`) works directly while direct `curl -x "$PROXY_URL"` requires double-proxy chaining.

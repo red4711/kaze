@@ -85,6 +85,7 @@ test('F-01, F-02, F-08, F-11, F-12, F-13: public surface hygiene, path normaliza
   const oa = JSON.parse(oaText) as { openapi: string; paths: Record<string, unknown>; components: { securitySchemes: Record<string, unknown> } };
   assert.equal(oa.openapi, '3.1.0');
   assert.ok(oa.paths['/api/v1/leases']);
+  assert.ok(oa.paths['/api/v1/leases/{leaseId}/activity']);
   assert.ok(oa.paths['/api/v1/status']);
   assert.equal(oa.paths['/api/v1/admin/callers'], undefined);
   assert.equal(oa.paths['/internal/admin/callers'], undefined);
@@ -98,6 +99,9 @@ test('F-01, F-02, F-08, F-11, F-12, F-13: public surface hygiene, path normaliza
   assert.equal(llmsRes.status, 200);
   const llms = await llmsRes.text();
   assert.match(llms, /mint_proxy_lease/);
+  assert.match(llms, /get_lease_activity/);
+  assert.match(llms, /proxy_url_http/);
+  assert.match(llms, /:3128/);
   assert.match(llms, /<=10s/);
   assert.match(llms, /120s/);
   assert.doesNotMatch(llms, /ADMIN_SECRET|internal\/admin|Cf-Access-Jwt-Assertion|residential exit IP|kz_<id>\.<secret>/i);
@@ -305,6 +309,10 @@ test('caller lifecycle, Ed25519 lease minting, policy ceilings, dry_run, revocat
   const minted = (await mintRes.json()) as {
     lease_id: string;
     proxy_url: string;
+    proxy_url_http: string;
+    http_port: number;
+    proxy: { host: string; port: number; scheme: string; username: string; password: string };
+    proxy_http: { host: string; port: number; scheme: string; username: string; password: string };
     expires_at: number;
     allowed_domains: string[];
   };
@@ -315,6 +323,28 @@ test('caller lifecycle, Ed25519 lease minting, policy ceilings, dry_run, revocat
   assert.equal(parsedUrl.hostname, 'kaze.example.invalid');
   assert.equal(parsedUrl.port, '8443');
   assert.equal(parsedUrl.username, `l_${minted.lease_id}`);
+
+  const parsedHttpUrl = new URL(minted.proxy_url_http);
+  assert.equal(parsedHttpUrl.protocol, 'http:');
+  assert.equal(parsedHttpUrl.hostname, 'kaze.example.invalid');
+  assert.equal(parsedHttpUrl.port, '3128');
+  assert.equal(parsedHttpUrl.username, parsedUrl.username);
+  assert.equal(parsedHttpUrl.password, parsedUrl.password);
+  assert.equal(minted.http_port, 3128);
+  assert.deepEqual(minted.proxy_http, {
+    host: 'kaze.example.invalid',
+    port: 3128,
+    scheme: 'http',
+    username: parsedUrl.username,
+    password: parsedUrl.password,
+  });
+  assert.deepEqual(minted.proxy, {
+    host: 'kaze.example.invalid',
+    port: 8443,
+    scheme: 'https',
+    username: parsedUrl.username,
+    password: parsedUrl.password,
+  });
 
   const verified = await verifyLeaseCredential(
     ed.publicKeyRawB64,
@@ -487,6 +517,7 @@ test('Remote MCP Streamable HTTP: initialize, tools/list (4 caller tools + hones
   };
   const toolNames = listJson.result.tools.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    'get_lease_activity',
     'get_proxy_status',
     'list_my_leases',
     'mint_proxy_lease',
@@ -841,4 +872,214 @@ test('GET /internal/admin/traffic: filters by caller_id, lease_id, verdict, host
     env,
   );
   assert.equal(overLimitRes.status, 400);
+});
+
+test('GET /api/v1/leases/{id}/activity + MCP get_lease_activity: owner-scoped, 404 cross-caller, zero secrets, optional PROXY_HTTP_PORT', async () => {
+  const now = 1766780000;
+  const { env } = await createTestEnv();
+  const handle = createWorkerHandler({ nowSec: () => now });
+  const adminHeaders = { Authorization: `Bearer ${env.ADMIN_SECRET}` };
+  const syncHeaders = { Authorization: `Bearer ${env.NODE_SYNC_SECRET}` };
+
+  const c1 = (await (
+    await handle(
+      jsonReq('https://kaze-api.example.invalid/internal/admin/callers', 'POST', adminHeaders, { name: 'owner-a' }),
+      env,
+    )
+  ).json()) as { api_token: string; caller: { caller_id: string } };
+
+  const c2 = (await (
+    await handle(
+      jsonReq('https://kaze-api.example.invalid/internal/admin/callers', 'POST', adminHeaders, { name: 'owner-b' }),
+      env,
+    )
+  ).json()) as { api_token: string; caller: { caller_id: string } };
+
+  const c1Headers = { Authorization: `Bearer ${c1.api_token}` };
+  const c2Headers = { Authorization: `Bearer ${c2.api_token}` };
+
+  const mint1 = (await (
+    await handle(
+      jsonReq('https://kaze-api.example.invalid/api/v1/leases', 'POST', c1Headers, { reason: 'activity-test' }),
+      env,
+    )
+  ).json()) as { lease_id: string; proxy_url: string; proxy_url_http: string };
+
+  // When PROXY_HTTP_PORT is unset, mint cleanly omits proxy_url_http / proxy_http / http_port
+  const mintNoHttp = (await (
+    await handle(
+      jsonReq('https://kaze-api.example.invalid/api/v1/leases', 'POST', c2Headers, { reason: 'no-http' }),
+      { ...env, PROXY_HTTP_PORT: '' },
+    )
+  ).json()) as Record<string, unknown>;
+  assert.equal(mintNoHttp['proxy_url_http'], undefined);
+  assert.equal(mintNoHttp['proxy_http'], undefined);
+  assert.equal(mintNoHttp['http_port'], undefined);
+
+  // Ingest allow, deny_ssrf, deny_port, and observer_stats for c1's lease
+  const parsedPwd = new URL(mint1.proxy_url).password;
+  const ingestRes = await handle(
+    jsonReq('https://kaze-api.example.invalid/internal/events', 'POST', syncHeaders, {
+      events: [
+        {
+          ts: now - 20,
+          event: 'allow_connect',
+          caller_id: c1.caller.caller_id,
+          lease_id: mint1.lease_id,
+          target_host: 'api.example.invalid',
+          target_port: 443,
+          verdict: 'allow',
+          detail: 'ok',
+        },
+        {
+          ts: now - 15,
+          event: 'deny_ssrf',
+          caller_id: c1.caller.caller_id,
+          lease_id: mint1.lease_id,
+          target_host: '192.0.2.9',
+          target_port: 443,
+          resolved_ip: '192.0.2.9',
+          verdict: 'deny',
+          detail: `blocked_ip_literal ${parsedPwd}`,
+        },
+        {
+          ts: now - 10,
+          event: 'deny_port',
+          caller_id: c1.caller.caller_id,
+          lease_id: mint1.lease_id,
+          target_host: 'mail.example.invalid',
+          target_port: 25,
+          verdict: 'deny',
+          detail: 'port_not_allowed',
+        },
+        {
+          ts: now - 5,
+          event: 'observer_stats',
+          caller_id: c1.caller.caller_id,
+          lease_id: mint1.lease_id,
+          verdict: 'allow',
+          bytes_in: 4096,
+          bytes_out: 16384,
+          detail: 'kind=handler conns=2 errs=0',
+        },
+      ],
+    }),
+    env,
+  );
+  assert.equal(ingestRes.status, 200);
+
+  // 1. Unauthenticated -> 401
+  const unauthRes = await handle(
+    new Request(`https://kaze-api.example.invalid/api/v1/leases/${mint1.lease_id}/activity`),
+    env,
+  );
+  assert.equal(unauthRes.status, 401);
+
+  // 2. Owner caller gets sanitized activity with summary & zero secrets
+  const ownRes = await handle(
+    new Request(`https://kaze-api.example.invalid/api/v1/leases/${mint1.lease_id}/activity`, {
+      headers: c1Headers,
+    }),
+    env,
+  );
+  assert.equal(ownRes.status, 200);
+  const ownText = await ownRes.text();
+  assert.ok(!ownText.includes(parsedPwd), 'Activity response must never contain lease password');
+  assert.ok(!ownText.includes(c1.api_token), 'Activity response must never contain caller token');
+  const ownJson = JSON.parse(ownText) as {
+    lease_id: string;
+    status: string;
+    summary: { total_allows: number; total_denies: number; bytes_in: number; bytes_out: number };
+    events: Array<{ event: string; target_host: string; target_port: number; resolved_ip?: string; verdict: string }>;
+    telemetry_note: string;
+  };
+  assert.equal(ownJson.lease_id, mint1.lease_id);
+  assert.equal(ownJson.status, 'active');
+  assert.equal(ownJson.summary.total_allows, 1);
+  assert.equal(ownJson.summary.total_denies, 2);
+  assert.equal(ownJson.summary.bytes_in, 4096);
+  assert.equal(ownJson.summary.bytes_out, 16384);
+  assert.equal(ownJson.events.length, 4);
+  const ssrfEv = ownJson.events.find((e) => e.event === 'deny_ssrf')!;
+  assert.equal(ssrfEv.resolved_ip, '192.0.2.9');
+  assert.match(ownJson.telemetry_note, /10s incremental/);
+
+  // 3. Verdict filter
+  const denyOnly = await handle(
+    new Request(`https://kaze-api.example.invalid/api/v1/leases/${mint1.lease_id}/activity?verdict=deny`, {
+      headers: c1Headers,
+    }),
+    env,
+  );
+  assert.equal(denyOnly.status, 200);
+  const denyJson = (await denyOnly.json()) as { events: Array<{ verdict: string }> };
+  assert.equal(denyJson.events.length, 2);
+  assert.ok(denyJson.events.every((e) => e.verdict === 'deny'));
+
+  // 4. Different caller MUST receive 404 (strict ownership isolation, zero existence oracle)
+  const crossRes = await handle(
+    new Request(`https://kaze-api.example.invalid/api/v1/leases/${mint1.lease_id}/activity`, {
+      headers: c2Headers,
+    }),
+    env,
+  );
+  assert.equal(crossRes.status, 404);
+
+  // 5. Unknown lease -> 404
+  const missingRes = await handle(
+    new Request('https://kaze-api.example.invalid/api/v1/leases/nonexistent_lease/activity', {
+      headers: c1Headers,
+    }),
+    env,
+  );
+  assert.equal(missingRes.status, 404);
+
+  // 6. MCP get_lease_activity works for owner and errors (404) for other caller
+  const mcpOwn = await handle(
+    jsonReq('https://kaze-api.example.invalid/mcp', 'POST', c1Headers, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'get_lease_activity', arguments: { lease_id: mint1.lease_id, limit: 10 } },
+    }),
+    env,
+  );
+  const mcpOwnJson = (await mcpOwn.json()) as {
+    result: { isError: boolean; structuredContent: { lease_id: string; events: unknown[] } };
+  };
+  assert.equal(mcpOwnJson.result.isError, false);
+  assert.equal(mcpOwnJson.result.structuredContent.lease_id, mint1.lease_id);
+  assert.equal(mcpOwnJson.result.structuredContent.events.length, 4);
+
+  const mcpCross = await handle(
+    jsonReq('https://kaze-api.example.invalid/mcp', 'POST', c2Headers, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'get_lease_activity', arguments: { lease_id: mint1.lease_id } },
+    }),
+    env,
+  );
+  const mcpCrossJson = (await mcpCross.json()) as {
+    result: { isError: boolean; structuredContent: { error: { code: string } } };
+  };
+  assert.equal(mcpCrossJson.result.isError, true);
+  assert.equal(mcpCrossJson.result.structuredContent.error.code, 'lease_not_found');
+
+  // 7. Admin route /internal/admin/leases/{id}/activity works for admin, 404 for caller
+  const adminAct = await handle(
+    new Request(`https://kaze-api.example.invalid/internal/admin/leases/${mint1.lease_id}/activity`, {
+      headers: adminHeaders,
+    }),
+    env,
+  );
+  assert.equal(adminAct.status, 200);
+
+  const callerOnAdminAct = await handle(
+    new Request(`https://kaze-api.example.invalid/internal/admin/leases/${mint1.lease_id}/activity`, {
+      headers: c1Headers,
+    }),
+    env,
+  );
+  assert.equal(callerOnAdminAct.status, 404);
 });

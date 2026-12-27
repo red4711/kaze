@@ -66,7 +66,7 @@ export interface ProxyStatusResponse {
 export const LOCAL_SCHEMA_DOCUMENT = {
   schema_version: '1.0.0',
   cli: 'kaze',
-  cli_version: '0.1.0',
+  cli_version: '0.2.0',
   example_api_url: EXAMPLE_API_URL,
   auth: {
     header: 'Authorization: Bearer <kz_token>',

@@ -34,6 +34,35 @@ services:
     rlimiter: kaze-rate-limit
     limiter: kaze-bw-limit
 
+  # Optional: uncomment to also expose a plain HTTP CONNECT compatibility listener on :3128
+  # for clients/solvers that send plain HTTP CONNECT without outer TLS (enforces identical
+  # lease auth, TTL, revocation, kill-switch, port-443, and SSRF controls; outer Proxy-Authorization
+  # travels in cleartext on the wire, mitigated by short TTLs and immediate revocation).
+  # Pair with PROXY_HTTP_PORT = "3128" in wrangler.toml, nftables tcp dport { 8443, 3128 },
+  # and the optional :3128 frontend in deploy/docker/vps/haproxy.cfg.tmpl.
+  # - name: kaze-http-proxy
+  #   addr: "10.200.0.2:3128"
+  #   handler:
+  #     type: http
+  #     auther: kaze-auther
+  #     observer: kaze-observer
+  #     metadata:
+  #       enableUDP: false
+  #       readTimeout: 120s
+  #       idleTimeout: 120s
+  #       enableStats: true
+  #       observer.period: 10s
+  #       observer.resetTraffic: true
+  #       proxyAgent: "kaze/1"
+  #       probeResist: "code:404"
+  #   listener:
+  #     type: tcp
+  #   bypass: kaze-bypass
+  #   resolver: kaze-resolver
+  #   climiter: kaze-conn-limit
+  #   rlimiter: kaze-rate-limit
+  #   limiter: kaze-bw-limit
+
 authers:
   - name: kaze-auther
     plugin:

@@ -19,6 +19,7 @@ import {
   listAuditEvents,
   listCallers,
   listLeases,
+  queryLeaseActivity,
   queryTrafficEvents,
   revokeCallerAndLeases,
   revokeLease,
@@ -109,10 +110,18 @@ function serializeLease(l: LeaseRecord, nowSec: number) {
   };
 }
 
-function getProxyEndpoint(env: Env): { host: string; port: number } {
+export function getProxyEndpoint(env: Env): {
+  host: string;
+  port: number;
+  httpPort: number | null;
+} {
   const host = (env.PROXY_HOST || 'kaze.example.invalid').trim();
   const port = Number.parseInt(env.PROXY_PORT || '8443', 10) || 8443;
-  return { host, port };
+  const rawHttp = (env.PROXY_HTTP_PORT ?? '').trim();
+  const parsedHttp = rawHttp ? Number.parseInt(rawHttp, 10) : NaN;
+  const httpPort =
+    Number.isInteger(parsedHttp) && parsedHttp >= 1 && parsedHttp <= 65535 ? parsedHttp : null;
+  return { host, port, httpPort };
 }
 
 export async function executeOperation(
@@ -155,6 +164,8 @@ export async function executeOperation(
       return handleLeaseRevoke(actor, input, env, nowSec, dryRun);
     case 'lease.list':
       return handleLeaseList(actor, input, env, nowSec);
+    case 'lease.activity':
+      return handleLeaseActivity(actor, input, env, nowSec);
     case 'proxy.status':
       return handleProxyStatus(actor, env, nowSec);
     case 'admin.caller.create':
@@ -256,7 +267,7 @@ async function handleLeaseMint(
   }
 
   const reason = typeof input['reason'] === 'string' ? input['reason'].trim() : '';
-  const { host, port } = getProxyEndpoint(env);
+  const { host, port, httpPort } = getProxyEndpoint(env);
   const expiresAt = nowSec + requestedTtl;
   const allowedPorts = allowHttp80 ? [443, 80] : [443];
 
@@ -284,7 +295,9 @@ async function handleLeaseMint(
       caller_id: caller.caller_id,
       host,
       port,
+      ...(httpPort !== null ? { http_port: httpPort } : {}),
       scheme: 'https',
+      schemes: httpPort !== null ? ['https', 'http'] : ['https'],
       ttl_seconds: requestedTtl,
       expires_at: expiresAt,
       allowed_ports: allowedPorts,
@@ -354,18 +367,44 @@ async function handleLeaseMint(
   });
 
   const proxyUrl = `https://${username}:${password}@${host}:${port}`;
+  const proxyObj = {
+    host,
+    port,
+    scheme: 'https' as const,
+    username,
+    password,
+  };
+  const httpFields =
+    httpPort !== null
+      ? {
+          proxy_url_http: `http://${username}:${password}@${host}:${httpPort}`,
+          http_port: httpPort,
+          proxy_http: {
+            host,
+            port: httpPort,
+            scheme: 'http' as const,
+            username,
+            password,
+          },
+        }
+      : {};
 
   return {
     lease_id: leaseId,
     proxy_url: proxyUrl,
+    ...httpFields,
     host,
     port,
     scheme: 'https',
+    proxy: proxyObj,
     expires_at: expiresAt,
     ttl_seconds: requestedTtl,
     allowed_ports: allowedPorts,
     allowed_domains: effectiveDomains,
-    note: 'Treat proxy_url as a secret; never log it. Revokes new connections within <=10s; existing tunnels drain at idle timeout (120s).',
+    note:
+      httpPort !== null
+        ? 'Treat proxy_url, proxy_url_http, and password fields as secrets; never log them. Prefer proxy_url (HTTPS) for clients supporting TLS-to-proxy; use proxy_url_http / proxy_http (plain HTTP CONNECT) only for clients that cannot speak TLS-to-proxy. Revokes new connections within <=10s; existing tunnels drain at idle timeout (120s).'
+        : 'Treat proxy_url and password fields as secrets; never log them. Revokes new connections within <=10s; existing tunnels drain at idle timeout (120s).',
   };
 }
 
@@ -432,13 +471,66 @@ async function handleLeaseList(
   };
 }
 
+async function handleLeaseActivity(
+  actor: Actor,
+  input: Record<string, unknown>,
+  env: Env,
+  nowSec: number,
+): Promise<Record<string, unknown>> {
+  const leaseId = String(input['lease_id']);
+  const lease = await getLeaseById(env.DB, leaseId);
+  // Strict 404 on unknown lease OR another caller's lease (zero existence oracle).
+  if (!lease || (actor.kind === 'caller' && lease.caller_id !== actor.id)) {
+    throw new AppError('NOT_FOUND', 'lease_not_found', `Lease "${leaseId}" not found`, 404);
+  }
+
+  const limit = typeof input['limit'] === 'number' ? input['limit'] : 50;
+  const verdict = typeof input['verdict'] === 'string' ? input['verdict'].trim() : undefined;
+  const { events, summary } = await queryLeaseActivity(env.DB, {
+    leaseId: lease.lease_id,
+    callerId: lease.caller_id,
+    limit,
+    verdict,
+  });
+
+  const status =
+    lease.revoked_at !== null
+      ? 'revoked'
+      : nowSec >= lease.expires_at
+        ? 'expired'
+        : 'active';
+
+  return {
+    lease_id: lease.lease_id,
+    status,
+    created_at: lease.created_at,
+    expires_at: lease.expires_at,
+    revoked_at: lease.revoked_at,
+    summary,
+    events: events.map((r) => ({
+      ts: r.ts,
+      ts_iso: new Date(r.ts * 1000).toISOString(),
+      event: r.event,
+      target_host: r.target_host,
+      target_port: r.target_port,
+      ...(r.resolved_ip ? { resolved_ip: r.resolved_ip } : {}),
+      verdict: r.verdict,
+      bytes_in: r.bytes_in,
+      bytes_out: r.bytes_out,
+      detail: r.detail,
+    })),
+    telemetry_note:
+      'allow_connect and deny_* rows record per-connection decisions; observer_stats rows carry 10s incremental byte/connection deltas. source_ip is not captured by the data-plane plugin (raw TCP relay without PROXY protocol v2).',
+  };
+}
+
 async function handleProxyStatus(
   actor: Actor,
   env: Env,
   nowSec: number,
 ): Promise<Record<string, unknown>> {
   const state = await getSystemState(env.DB);
-  const { host, port } = getProxyEndpoint(env);
+  const { host, port, httpPort } = getProxyEndpoint(env);
   const syncAge =
     state.last_node_sync_at !== null ? Math.max(0, nowSec - state.last_node_sync_at) : null;
   const syncFresh = syncAge !== null && syncAge <= SYNC_STALE_THRESHOLD_SEC;
@@ -452,6 +544,7 @@ async function handleProxyStatus(
       data_plane_sync_age_seconds: syncAge,
       proxy_host: host,
       proxy_port: port,
+      ...(httpPort !== null ? { proxy_http_port: httpPort } : {}),
       active_lease_count: activeCount,
       max_active_leases: actor.caller.max_active_leases,
     };
@@ -466,6 +559,7 @@ async function handleProxyStatus(
     data_plane_sync_age_seconds: syncAge,
     proxy_host: host,
     proxy_port: port,
+    ...(httpPort !== null ? { proxy_http_port: httpPort } : {}),
     active_lease_count: totalActive,
   };
 }

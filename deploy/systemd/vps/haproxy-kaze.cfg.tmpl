@@ -1,8 +1,9 @@
-# Host-native HAProxy blind L4 TLS passthrough relay for kaze (VPS systemd)
+# Host-native HAProxy blind L4 relay for kaze (VPS systemd)
 # Zero TLS private keys, zero Ed25519 keys, zero credentials on the VPS.
 
 global
-    log stdout format raw local0 notice
+    # Use `info` so `option tcplog` connection logs appear in journald.
+    log stdout format raw local0 info
     maxconn 256
     daemon
 
@@ -28,3 +29,14 @@ frontend kaze_tls_in
 backend kaze_wg_origin
     # Forward raw encrypted TLS bytes over WireGuard (GOST tls listener reads ClientHello directly)
     server kaze_home 10.200.0.2:8443 check inter 5s fall 2 rise 1
+
+# Optional: uncomment to also relay plain HTTP CONNECT traffic (:3128) for clients/solvers that
+# cannot speak TLS-to-proxy. Requires matching kaze-http-proxy (:3128) on the home node,
+# firewall allow 3128/tcp on VPS, and PROXY_HTTP_PORT = "3128" in Worker.
+# frontend kaze_http_in
+#     bind 0.0.0.0:3128
+#     bind [::]:3128 v6only
+#     default_backend kaze_wg_http_origin
+#
+# backend kaze_wg_http_origin
+#     server kaze_home_http 10.200.0.2:3128 check inter 5s fall 2 rise 1

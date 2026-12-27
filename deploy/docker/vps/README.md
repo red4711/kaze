@@ -21,3 +21,11 @@ Runs a dedicated `wireguard` server (`10.200.0.1/30`, `:51890/udp`) and `haproxy
    docker compose up -d
    docker compose logs -f haproxy
    ```
+
+## Optional Plain HTTP CONNECT Relay (`:3128`)
+
+TLS-to-proxy (`:8443`) is the default and preferred transport. If you need to support clients or solvers that send plain HTTP `CONNECT` without outer TLS:
+
+1. Uncomment `kaze_http_in` / `kaze_wg_http_origin` in `haproxy.cfg` and the `:3128` port publish in `docker-compose.yml`.
+2. Open `3128/tcp` in your VPS firewall and enable the matching `kaze-http-proxy` (`:3128`) listener + `nftables` port rule on the home node.
+3. Set `PROXY_HTTP_PORT = "3128"` in your Cloudflare Worker config so minted leases also return `proxy_url_http` and `proxy_http`.

@@ -61,7 +61,9 @@ table inet kaze_filter {
     # Loopback only for local GOST <-> kaze-agent plugin traffic
     iifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport 8081 accept
 
-    # Accept proxied TLS traffic ONLY from the VPS WireGuard peer on :8443
+    # Accept proxied TLS traffic ONLY from the VPS WireGuard peer on :8443.
+    # If enabling the optional plain HTTP CONNECT compatibility listener (:3128) in gost.yml,
+    # change `tcp dport 8443` to `tcp dport { 8443, 3128 }`.
     iifname $WG_IFACE ip saddr $WG_PEER_TUN_IP tcp dport 8443 ct state new accept
     iifname $WG_IFACE ip saddr $WG_PEER_TUN_IP icmp type echo-request accept
 
