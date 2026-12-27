@@ -361,6 +361,7 @@ test(
       [
         '--headless=new',
         '--no-sandbox',
+        '--disable-setuid-sandbox',
         '--disable-gpu',
         '--disable-dev-shm-usage',
         '--remote-debugging-port=0',
@@ -377,10 +378,22 @@ test(
 
     let cdp: CdpClient | null = null;
     try {
-      const wsEndpoint = await waitFor(async () => {
-        const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
-        return m ? m[1]! : null;
-      }, 'Chromium DevTools WS URL');
+      const wsEndpoint = await waitFor(
+        async () => {
+          const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+          if (m) return m[1]!;
+          const portFile = path.join(userDataDir, 'DevToolsActivePort');
+          if (fs.existsSync(portFile)) {
+            const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
+            if (lines.length >= 2 && lines[0] && lines[1]) {
+              return `ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`;
+            }
+          }
+          return null;
+        },
+        'Chromium DevTools WS URL',
+        20_000,
+      );
 
       const debugOrigin = new URL(wsEndpoint).origin.replace('ws://', 'http://');
       const targets = (await (await fetch(`${debugOrigin}/json/list`)).json()) as Array<{

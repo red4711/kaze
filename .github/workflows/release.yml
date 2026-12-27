@@ -43,7 +43,10 @@ jobs:
           npm --prefix cli run build
           PACK_FILE="$(cd cli && npm pack --pack-destination ../dist-release | tail -n1)"
           VERSION="${GITHUB_REF_NAME#v}"
-          mv "dist-release/${PACK_FILE}" "dist-release/kaze-cli-${VERSION:-snapshot}.tgz"
+          TARGET_FILE="kaze-cli-${VERSION:-snapshot}.tgz"
+          if [[ "${PACK_FILE}" != "${TARGET_FILE}" ]]; then
+            mv "dist-release/${PACK_FILE}" "dist-release/${TARGET_FILE}"
+          fi
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist-release

@@ -684,6 +684,7 @@ test('loadConfigFromEnv: enforces bind invariants, file permissions, password le
 
     const pwBadPerm = path.join(tmpDir, 'ui-world.pw');
     fs.writeFileSync(pwBadPerm, `${TEST_UI_PASSWORD}\n`, { mode: 0o644 });
+    fs.chmodSync(pwBadPerm, 0o644);
 
     const pwShort = path.join(tmpDir, 'ui-short.pw');
     fs.writeFileSync(pwShort, 'too-short-pw\n', { mode: 0o600 });
